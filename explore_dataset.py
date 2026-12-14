@@ -1,4 +1,3 @@
-
 import json
 import sys
 from pathlib import Path
@@ -7,129 +6,123 @@ from pypdf import PdfReader
 
 
 def explore_dataset(pdf_folder, metadata_folder):
+
     with open(metadata_folder / "manifest.json", encoding="utf-8") as f:
-        documents = json.load(f)["documents"]
+        documents = json.load(f)
 
     with open(metadata_folder / "pages.jsonl", encoding="utf-8") as f:
         pages = [json.loads(line) for line in f if line.strip()]
 
     pdf_counts = {11: 0, 12: 0}
     page_counts = {11: 0, 12: 0}
+
+    expected_ids = set()
     problems = []
-
-    page_ids = Counter(p["page_id"] for p in pages)
-
-    positions = Counter(
-        (p["document_id"], p["physical_page_number"])
-        for p in pages
-    )
-
-    expected_positions = set()
+    samples = {}
 
     for doc in documents:
         cls = doc["class"]
-        doc_id = doc["document_id"]
-        expected = doc["physical_page_count"]
+        chapter = doc["chapter_number"]
+        name = doc["chapter_name"]
+        filename = doc["file_name"]
 
-        path = pdf_folder / f"Class_{cls}" / "Biology" / doc["pdf_filename"]
+        doc_id = doc["source_url"].split("/")[-1].replace(".pdf", "")
 
-        for number in range(1, expected + 1):
-            expected_positions.add((doc_id, number))
+        path = pdf_folder / f"Class_{cls}" / "Biology" / filename
 
         if not path.is_file():
-            problems.append(f"Missing PDF: {path}")
+            problems.append(f"Missing PDF: {filename}")
             continue
 
-        try:
-            reader = PdfReader(path)
-            actual = len(reader.pages)
+        reader = PdfReader(path)
+        total = len(reader.pages)
 
-            pdf_counts[cls] += 1
-            page_counts[cls] += actual
+        pdf_counts[cls] += 1
+        page_counts[cls] += total
 
-            if actual != expected:
-                problems.append(
-                    f"Page count mismatch: {path.name}, "
-                    f"expected {expected}, found {actual}"
-                )
+        for number in range(1, total + 1):
+            page_id = (
+                f"ncert-bio-v1-C{cls}-BIO-"
+                f"CH{chapter:02d}-{doc_id}-P{number:04d}"
+            )
+            expected_ids.add(page_id)
 
-            if doc_id == "kebo101":
-                print("The Living World:", actual, "pages")
+        if cls not in samples and total >= 2:
+            samples[cls] = {
+                "chapter": name,
+                "filename": filename,
+                "page_id": (
+                    f"ncert-bio-v1-C{cls}-BIO-"
+                    f"CH{chapter:02d}-{doc_id}-P0002"
+                ),
+                "text": reader.pages[1].extract_text() or ""
+            }
 
-        except Exception as e:
-            problems.append(f"Cannot read {path.name}: {e}")
+    actual_ids = Counter(p["page_id"] for p in pages)
 
-    missing = expected_positions - set(positions)
-    extra = set(positions) - expected_positions
-
-    duplicate_ids = [
-        pid for pid, count in page_ids.items() if count > 1
+    duplicates = [
+        pid for pid, count in actual_ids.items()
+        if count > 1
     ]
 
-    duplicate_positions = [
-        pos for pos, count in positions.items() if count > 1
-    ]
+    missing = expected_ids - set(actual_ids)
+    unexpected = set(actual_ids) - expected_ids
+
+    actual_pdfs = list(pdf_folder.rglob("*.pdf"))
 
     print("\n===== DATASET SUMMARY =====")
 
     for cls in [11, 12]:
-        print(f"Class {cls}:")
+        print(f"\nClass {cls}:")
         print("PDFs:", pdf_counts[cls])
         print("Pages:", page_counts[cls])
 
-    print("\nTotal PDFs:", sum(pdf_counts.values()))
+    print("\nTotal PDFs:", len(actual_pdfs))
     print("Total pages:", sum(page_counts.values()))
-    print("Unique Page IDs:", len(page_ids))
-    print("Duplicate Page IDs:", len(duplicate_ids))
-    print("Duplicate page positions:", len(duplicate_positions))
-    print("Missing pages:", len(missing))
-    print("Unexpected pages:", len(extra))
+    print("Page ID entries:", len(pages))
+    print("Unique Page IDs:", len(actual_ids))
+    print("Duplicate Page IDs:", len(duplicates))
+    print("Missing Page IDs:", len(missing))
+    print("Unexpected Page IDs:", len(unexpected))
 
-    for item in duplicate_ids:
-        problems.append(f"Duplicate Page ID: {item}")
+    for pid in duplicates:
+        print("Duplicate:", pid)
 
-    for item in duplicate_positions:
-        problems.append(f"Duplicate page position: {item}")
+    for pid in sorted(missing):
+        print("Missing:", pid)
 
-    for item in sorted(missing):
-        problems.append(f"Missing page: {item}")
+    for pid in sorted(unexpected):
+        print("Unexpected:", pid)
 
-    for item in sorted(extra):
-        problems.append(f"Unexpected page: {item}")
+    for problem in problems:
+        print(problem)
 
     print("\n===== VALIDATION =====")
 
-    if problems:
-        for problem in problems:
-            print(problem)
-    elif (
-        pdf_counts == {11: 19, 12: 13}
-        and page_counts == {11: 252, 12: 228}
-        and len(page_ids) == 480
+    if (
+        len(actual_pdfs) == 32
+        and sum(pdf_counts.values()) == 32
+        and sum(page_counts.values()) == 480
+        and len(actual_ids) == 480
+        and not duplicates
+        and not missing
+        and not unexpected
+        and not problems
     ):
         print("Dataset validation successful!")
     else:
-        print("Dataset totals do not match expected totals.")
+        print("Dataset validation failed.")
 
-    print("\n===== SAMPLE PAGE REFERENCES =====")
+    print("\n===== SAMPLE PAGES =====")
 
-    for cls in [11, 12]:
-        doc = next(d for d in documents if d["class"] == cls)
-
-        page = next(
-            (p for p in pages
-             if p["document_id"] == doc["document_id"]
-             and p["physical_page_number"] == 2),
-            None
-        )
-
-        if page:
-            print("\nClass:", cls)
-            print("Chapter:", doc["chapter_title"])
-            print("PDF:", doc["pdf_filename"])
-            print("Document ID:", doc["document_id"])
-            print("Physical page:", page["physical_page_number"])
-            print("Page ID:", page["page_id"])
+    for cls, sample in samples.items():
+        print("\nClass:", cls)
+        print("Chapter:", sample["chapter"])
+        print("PDF:", sample["filename"])
+        print("Physical page: 2")
+        print("Page ID:", sample["page_id"])
+        print("Extracted text:")
+        print(sample["text"][:500])
 
 
 if __name__ == "__main__":
@@ -139,6 +132,6 @@ if __name__ == "__main__":
 
     try:
         explore_dataset(Path(sys.argv[1]), Path(sys.argv[2]))
-    except (OSError, ValueError, KeyError) as e:
+    except Exception as e:
         print("Error:", e)
         sys.exit(1)
